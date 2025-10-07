@@ -1,0 +1,543 @@
+import React, { useState, useEffect, useMemo } from 'react';
+import { MapPin, BatteryFull, Trash2, Award, Bell, Ticket, Share2, Info, Bot, Sparkles, Send, X, User, Lock, Mail } from 'lucide-react';
+
+// --- MOCK DATA --- //
+const initialDustbins = [
+  { id: 'BBD-001', name: 'City Center Mall', battery: 92, wasteLevel: 65, isFull: false, lat: 28.6139, lng: 77.2090 },
+  { id: 'BBD-002', name: 'Unity Park Entrance', battery: 78, wasteLevel: 98, isFull: true, lat: 28.6150, lng: 77.2105 },
+  { id: 'BBD-003', name: 'Metro Station Gate 4', battery: 85, wasteLevel: 40, isFull: false, lat: 28.6125, lng: 77.2080 },
+  { id: 'BBD-004', name: 'South Avenue Food Court', battery: 65, wasteLevel: 88, isFull: false, lat: 28.6145, lng: 77.2120 },
+];
+
+const initialRewards = [
+    { id: 1, provider: 'Mall Food Court', offer: '15% Off Your Next Meal', points: 250 },
+    { id: 2, provider: 'Cineplex Movies', offer: 'Buy 1 Get 1 Free Ticket', points: 500 },
+    { id: 3, provider: 'Eco-Friendly Store', offer: '₹100 Gift Voucher', points: 400 },
+    { id: 4, provider: 'City Parking', offer: '2 Hours Free Parking', points: 300 },
+];
+
+const mockNotifications = [
+    { id: 1, text: "Dustbin BBD-002 at Unity Park is full. Collection team notified.", time: "2m ago", read: false},
+    { id: 2, text: "You've earned 50 Eco-Points for using Lambodram!", time: "1h ago", read: false},
+    { id: 3, text: "New Reward available: 20% off at 'Green Eats'.", time: "5h ago", read: true},
+    { id: 4, text: "Welcome to Lambodram! Start earning points today.", time: "1d ago", read: true},
+];
+
+// --- GEMINI API HELPER --- //
+const callGeminiAPI = async (prompt) => {
+    const apiKey = ""; // Left empty as per instructions
+    const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-05-20:generateContent?key=${apiKey}`;
+
+    try {
+        const response = await fetch(apiUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                contents: [{ parts: [{ text: prompt }] }],
+            })
+        });
+
+        if (!response.ok) {
+            throw new Error(`API call failed with status: ${response.status}`);
+        }
+
+        const result = await response.json();
+        const text = result.candidates?.[0]?.content?.parts?.[0]?.text;
+        
+        if (!text) {
+            throw new Error("No content found in API response.");
+        }
+        return text;
+    } catch (error) {
+        console.error("Gemini API call error:", error);
+        return "Sorry, I couldn't get a response. Please try again later.";
+    }
+};
+
+
+// --- UI HELPER COMPONENTS --- //
+const Tooltip = ({ text, children }) => (
+    <div className="relative group flex items-center">
+        {children}
+        <div className="absolute bottom-full mb-2 w-max px-2 py-1 bg-gray-800 text-white text-xs rounded-md opacity-0 group-hover:opacity-100 transition-opacity duration-300 pointer-events-none z-30">
+            {text}
+        </div>
+    </div>
+);
+
+const LoadingSpinner = () => (
+    <div className="flex justify-center items-center p-4">
+        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-green-600"></div>
+    </div>
+);
+
+
+// --- MAIN UI COMPONENTS --- //
+
+const NotificationsPanel = ({ notifications, onClose }) => (
+    <div className="absolute top-16 right-4 w-80 bg-white rounded-2xl shadow-2xl border z-50">
+        <div className="p-4 border-b flex justify-between items-center">
+            <h3 className="font-bold text-gray-800">Notifications</h3>
+            <button onClick={onClose} className="text-gray-400 hover:text-gray-600"><X size={20} /></button>
+        </div>
+        <div className="max-h-96 overflow-y-auto">
+            {notifications.map(notif => (
+                <div key={notif.id} className={`p-4 border-b ${!notif.read ? 'bg-green-50' : 'bg-white'} hover:bg-gray-100`}>
+                    <p className="text-sm text-gray-700">{notif.text}</p>
+                    <p className="text-xs text-gray-400 mt-1">{notif.time}</p>
+                </div>
+            ))}
+        </div>
+         <div className="p-2 text-center bg-gray-50 rounded-b-2xl">
+            <button className="text-sm font-semibold text-green-600 hover:text-green-800">Mark all as read</button>
+        </div>
+    </div>
+);
+
+const Header = () => {
+    const [notificationsOpen, setNotificationsOpen] = useState(false);
+    const unreadCount = mockNotifications.filter(n => !n.read).length;
+
+    return (
+        <header className="bg-white/80 backdrop-blur-md shadow-sm sticky top-0 z-40 w-full p-4 flex justify-between items-center">
+            <div className="flex items-center gap-2">
+                <h1 className="text-2xl font-bold text-gray-800 tracking-tight">lambodram</h1>
+            </div>
+            <button onClick={() => setNotificationsOpen(prev => !prev)} className="relative text-gray-600 hover:text-green-600 transition-colors">
+                <Bell size={24} />
+                {unreadCount > 0 && (
+                    <span className="absolute -top-1 -right-1 flex h-4 w-4 items-center justify-center text-xs text-white bg-red-500 rounded-full">
+                        {unreadCount}
+                    </span>
+                )}
+            </button>
+            {notificationsOpen && <NotificationsPanel notifications={mockNotifications} onClose={() => setNotificationsOpen(false)} />}
+        </header>
+    );
+};
+
+const DustbinCard = ({ dustbin, onOpenDisposalGuide }) => {
+    const wasteColor = dustbin.wasteLevel > 85 ? 'bg-red-500' : dustbin.wasteLevel > 60 ? 'bg-yellow-500' : 'bg-green-500';
+    const batteryColor = dustbin.battery < 20 ? 'text-red-500' : dustbin.battery < 50 ? 'text-yellow-500' : 'text-green-500';
+
+    const handleDirectionsClick = () => {
+        const url = `https://www.google.com/maps/search/?api=1&query=${dustbin.lat},${dustbin.lng}`;
+        window.open(url, '_blank');
+    };
+
+    return (
+        <div className="bg-white rounded-2xl shadow-lg overflow-hidden transform hover:scale-105 transition-transform duration-300 ease-in-out flex flex-col">
+            <div className="p-5 flex-grow">
+                <div className="flex justify-between items-start">
+                    <div>
+                        <h3 className="font-bold text-lg text-gray-800">{dustbin.name}</h3>
+                        <p className="text-xs text-gray-500">{dustbin.id}</p>
+                    </div>
+                    <div className={`text-xs font-semibold px-3 py-1 rounded-full ${dustbin.isFull ? 'bg-red-100 text-red-700' : 'bg-green-100 text-green-700'}`}>
+                        {dustbin.isFull ? 'Full' : 'Active'}
+                    </div>
+                </div>
+                <div className="mt-6 space-y-4">
+                    <div>
+                        <div className="flex justify-between items-center mb-1">
+                            <span className="text-sm font-medium text-gray-600">Waste Level</span>
+                            <span className="text-sm font-bold text-gray-800">{dustbin.wasteLevel}%</span>
+                        </div>
+                        <div className="w-full bg-gray-200 rounded-full h-3">
+                            <div className={`${wasteColor} h-3 rounded-full transition-all duration-500`} style={{ width: `${dustbin.wasteLevel}%` }}></div>
+                        </div>
+                    </div>
+                    <div>
+                        <div className="flex justify-between items-center mb-1">
+                            <span className="text-sm font-medium text-gray-600">Solar Battery</span>
+                            <span className={`text-sm font-bold ${batteryColor} flex items-center gap-1`}>
+                                <BatteryFull size={16} /> {dustbin.battery}%
+                            </span>
+                        </div>
+                        <div className="w-full bg-gray-200 rounded-full h-1.5">
+                            <div className="bg-gradient-to-r from-yellow-400 to-green-500 h-1.5 rounded-full" style={{ width: `${dustbin.battery}%` }}></div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            <div className="bg-gray-50 p-3 grid grid-cols-2 gap-2">
+                <button 
+                    onClick={() => onOpenDisposalGuide(dustbin)}
+                    className="flex items-center justify-center gap-2 text-xs bg-green-100 text-green-800 font-semibold py-2 px-3 rounded-lg hover:bg-green-200 transition-colors shadow-sm"
+                >
+                    <Sparkles size={14} className="text-yellow-500"/> Disposal Guide
+                </button>
+                <button onClick={handleDirectionsClick} className="text-xs bg-green-600 text-white font-semibold py-2 px-3 rounded-lg hover:bg-green-700 transition-colors shadow-md">
+                    Get Directions
+                </button>
+            </div>
+        </div>
+    );
+};
+
+
+const DashboardScreen = ({ dustbins }) => {
+    const [modalOpen, setModalOpen] = useState(false);
+    const [selectedDustbin, setSelectedDustbin] = useState(null);
+    const [disposalInfo, setDisposalInfo] = useState('');
+    const [isLoading, setIsLoading] = useState(false);
+
+    const handleOpenDisposalGuide = async (dustbin) => {
+        setSelectedDustbin(dustbin);
+        setModalOpen(true);
+        setIsLoading(true);
+        const prompt = `I am at a 'Big Belly' smart dustbin located at "${dustbin.name}". What specific types of waste can I dispose of here? Give me a simple, bulleted list. For example, mention food waste, plastic bottles, paper cups, etc., that are common for this type of location.`;
+        const info = await callGeminiAPI(prompt);
+        setDisposalInfo(info);
+        setIsLoading(false);
+    };
+
+    const handleCloseModal = () => {
+        setModalOpen(false);
+        setSelectedDustbin(null);
+        setDisposalInfo('');
+    };
+
+    return (
+        <div className="p-4 space-y-6">
+            <div className="bg-green-50 border-l-4 border-green-500 text-green-800 p-4 rounded-r-lg" role="alert">
+                <p className="font-bold">Welcome Back!</p>
+                <p className="text-sm">You have earned 25 points today. Keep up the great work!</p>
+            </div>
+            <h2 className="text-xl font-bold text-gray-700">Nearby Big Belly Dustbins</h2>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                {dustbins.map(bin => <DustbinCard key={bin.id} dustbin={bin} onOpenDisposalGuide={handleOpenDisposalGuide} />)}
+            </div>
+
+            {modalOpen && (
+                <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
+                    <div className="bg-white rounded-2xl shadow-xl p-6 w-full max-w-md relative">
+                        <button onClick={handleCloseModal} className="absolute top-3 right-3 text-gray-400 hover:text-gray-600">
+                            <X size={24} />
+                        </button>
+                        <h3 className="text-lg font-bold text-gray-800 mb-1">✨ Disposal Guide</h3>
+                        <p className="text-sm text-gray-500 mb-4">For {selectedDustbin?.name}</p>
+                        {isLoading ? <LoadingSpinner /> : (
+                            <div className="text-sm text-gray-700 whitespace-pre-wrap max-h-60 overflow-y-auto" dangerouslySetInnerHTML={{ __html: disposalInfo.replace(/\*/g, '•') }}></div>
+                        )}
+                    </div>
+                </div>
+            )}
+        </div>
+    );
+};
+
+const MapScreen = ({ dustbins }) => {
+    const bounds = useMemo(() => {
+        if (dustbins.length === 0) return null;
+        const lats = dustbins.map(d => d.lat);
+        const lngs = dustbins.map(d => d.lng);
+        return {
+            minLat: Math.min(...lats), maxLat: Math.max(...lats),
+            minLng: Math.min(...lngs), maxLng: Math.max(...lngs),
+        };
+    }, [dustbins]);
+
+    const getPosition = (lat, lng) => {
+        if (!bounds) return { top: '50%', left: '50%' };
+        const latRange = bounds.maxLat - bounds.minLat;
+        const lngRange = bounds.maxLng - bounds.minLng;
+        // Add padding to prevent pins from being on the edge
+        const top = 10 + 80 * ((bounds.maxLat - lat) / (latRange || 1));
+        const left = 10 + 80 * ((lng - bounds.minLng) / (lngRange || 1));
+        return { top: `${top}%`, left: `${left}%` };
+    };
+    
+    return (
+    <div className="p-4 h-[calc(100vh-150px)] flex flex-col">
+        <h2 className="text-xl font-bold text-gray-700 mb-4">Real-time Dustbin Status</h2>
+        <div className="flex-grow bg-gray-200 rounded-2xl relative overflow-hidden shadow-inner border-4 border-white">
+            <img src="https://www.maptoglobe.com/wp-content/uploads/2020/02/road-map-of-delhi-and-ncr.jpg" className="absolute h-full w-full object-cover opacity-30" alt="Map of an area"/>
+            <div className="absolute inset-0 bg-green-900/10"></div>
+            {dustbins.map((bin) => {
+                const {top, left} = getPosition(bin.lat, bin.lng);
+                return (
+                    <Tooltip key={bin.id} text={`${bin.name} - ${bin.wasteLevel}% full`}>
+                        <div className="absolute transform -translate-x-1/2 -translate-y-full" style={{ top, left }}>
+                            <MapPin size={40} className={`drop-shadow-lg transition-colors duration-300 ${bin.isFull ? 'text-red-500 fill-red-200' : 'text-green-600 fill-green-200'}`} />
+                        </div>
+                    </Tooltip>
+                );
+            })}
+             <div className="absolute bottom-4 left-4 bg-white/90 backdrop-blur-sm p-3 rounded-lg shadow-lg">
+                <h4 className="font-bold text-sm mb-2">Legend</h4>
+                <div className="flex items-center gap-2 text-xs"><div className="w-3 h-3 rounded-full bg-green-500"></div> Active</div>
+                <div className="flex items-center gap-2 text-xs mt-1"><div className="w-3 h-3 rounded-full bg-red-500"></div> Full / Needs Service</div>
+            </div>
+        </div>
+        <div className="mt-4 text-center text-sm text-gray-500">
+          <p>This is a satellite-linked overview of all active units.</p>
+        </div>
+    </div>
+    );
+};
+
+const RewardsScreen = () => {
+    const userPoints = 785;
+    const [ideas, setIdeas] = useState('');
+    const [isLoading, setIsLoading] = useState(false);
+
+    const handleGenerateIdeas = async () => {
+        setIsLoading(true);
+        const prompt = `I have ${userPoints} eco-points and can redeem rewards like '15% Off a Meal', 'BOGO Movie Ticket', or 'Free Parking'. Give me 3 creative, fun, and eco-friendly ideas for a day out by combining these rewards in New Delhi. Make the suggestions exciting and format them nicely.`;
+        const result = await callGeminiAPI(prompt);
+        setIdeas(result);
+        setIsLoading(false);
+    };
+
+    return (
+        <div className="p-4">
+            <div className="bg-gradient-to-r from-green-600 to-emerald-500 text-white rounded-2xl p-6 text-center shadow-xl">
+                <h3 className="text-lg font-light">Your Eco-Points Balance</h3>
+                <p className="text-5xl font-bold tracking-tighter my-2">{userPoints}</p>
+                <p className="text-sm opacity-90">Keep disposing responsibly to earn more!</p>
+            </div>
+
+            <div className="mt-8">
+                <h2 className="text-xl font-bold text-gray-700 mb-4">Redeem Your Rewards</h2>
+                <div className="space-y-4">
+                    {initialRewards.map(reward => (
+                        <div key={reward.id} className="bg-white rounded-xl shadow-md p-4 flex items-center justify-between">
+                            <div className="flex items-center gap-4">
+                               <div className="bg-green-100 p-3 rounded-lg"><Ticket className="text-green-600" size={24} /></div>
+                               <div>
+                                    <p className="font-bold text-gray-800">{reward.offer}</p>
+                                    <p className="text-sm text-gray-500">{reward.provider}</p>
+                               </div>
+                            </div>
+                            <button disabled={userPoints < reward.points} className={`text-sm font-semibold py-2 px-4 rounded-lg transition-all ${userPoints >= reward.points ? 'bg-green-200 text-green-800 hover:bg-green-300' : 'bg-gray-200 text-gray-500 cursor-not-allowed'}`}>
+                                {reward.points} Pts
+                            </button>
+                        </div>
+                    ))}
+                </div>
+            </div>
+            
+            <div className="mt-8 text-center">
+                 <button onClick={handleGenerateIdeas} disabled={isLoading} className="bg-green-600 text-white font-bold py-3 px-6 rounded-full hover:bg-green-700 transition-transform transform hover:scale-105 shadow-lg flex items-center gap-2 mx-auto disabled:bg-gray-400">
+                    <Sparkles size={18} /> ✨ Get Eco-Day Ideas
+                </button>
+                 {isLoading && <LoadingSpinner />}
+                 {ideas && (
+                    <div className="mt-6 bg-white p-4 rounded-lg text-left text-sm text-gray-700 shadow-inner whitespace-pre-wrap">
+                        <h4 className="font-bold text-md text-green-700 mb-2">Your Personalized Eco-Day Plan:</h4>
+                        {ideas}
+                    </div>
+                )}
+            </div>
+        </div>
+    );
+};
+
+const ShitaalaScreen = () => {
+    const [messages, setMessages] = useState([{ sender: 'bot', text: "Hi! I'm Shitaala, your eco-assistant. How can I help you be more sustainable today?" }]);
+    const [input, setInput] = useState('');
+    const [isLoading, setIsLoading] = useState(false);
+
+    const handleSendMessage = async (e) => {
+        e.preventDefault();
+        if (!input.trim() || isLoading) return;
+
+        const userMessage = { sender: 'user', text: input };
+        setMessages(prev => [...prev, userMessage]);
+        setInput('');
+        setIsLoading(true);
+
+        const prompt = `You are a friendly and encouraging Eco Assistant named Shitaala for the Lambodram smart dustbin app. A user asked: "${input}". Provide a helpful, concise, and easy-to-understand answer. Use simple formatting like bullet points if needed.`;
+        const botResponseText = await callGeminiAPI(prompt);
+        
+        const botMessage = { sender: 'bot', text: botResponseText };
+        setMessages(prev => [...prev, botMessage]);
+        setIsLoading(false);
+    };
+
+    return (
+        <div className="p-4 h-[calc(100vh-150px)] flex flex-col">
+            <h2 className="text-xl font-bold text-gray-700 mb-4">Shitaala - Your AI Assistant</h2>
+            <div className="flex-grow bg-gray-100 rounded-2xl p-4 overflow-y-auto space-y-4">
+                {messages.map((msg, index) => (
+                    <div key={index} className={`flex items-end gap-2 ${msg.sender === 'user' ? 'justify-end' : 'justify-start'}`}>
+                        {msg.sender === 'bot' && <div className="bg-green-600 p-2 rounded-full text-white"><Bot size={20}/></div>}
+                        <div className={`max-w-xs md:max-w-md p-3 rounded-2xl ${msg.sender === 'user' ? 'bg-green-600 text-white rounded-br-none' : 'bg-white text-gray-800 rounded-bl-none shadow-sm'}`}>
+                            <p className="text-sm whitespace-pre-wrap">{msg.text}</p>
+                        </div>
+                    </div>
+                ))}
+                {isLoading && <div className="flex justify-start"><div className="p-3 rounded-2xl bg-white shadow-sm"><LoadingSpinner /></div></div>}
+            </div>
+            <form onSubmit={handleSendMessage} className="mt-4 flex items-center gap-2">
+                <input
+                    type="text"
+                    value={input}
+                    onChange={(e) => setInput(e.target.value)}
+                    placeholder="Ask Shitaala about recycling..."
+                    className="flex-grow p-3 rounded-full border-2 border-gray-200 focus:outline-none focus:border-green-500 transition-colors"
+                />
+                <button type="submit" disabled={isLoading} className="bg-green-600 text-white p-3 rounded-full shadow-md hover:bg-green-700 transition-colors disabled:bg-gray-400">
+                    <Send size={20}/>
+                </button>
+            </form>
+        </div>
+    );
+};
+
+const LoginScreen = ({ onLogin }) => {
+    const [isLoginView, setIsLoginView] = useState(true);
+    const [name, setName] = useState('');
+    const [email, setEmail] = useState('');
+    const [password, setPassword] = useState('');
+    const [error, setError] = useState('');
+
+    const handleSubmit = (e) => {
+        e.preventDefault();
+        setError('');
+
+        if (isLoginView) {
+            // Login logic
+            if (email === "test@lambodram.com" && password === "password") {
+                onLogin();
+            } else {
+                setError('Invalid email or password. Please try again.');
+            }
+        } else {
+            // Sign-up logic
+            if (name && email && password) {
+                // For this simulation, we'll just log the user in directly
+                console.log('New user signed up:', { name, email });
+                onLogin();
+            } else {
+                setError('Please fill in all fields to sign up.');
+            }
+        }
+    };
+
+    return (
+        <div className="h-screen w-full flex flex-col items-center justify-center bg-gray-100 p-4">
+             <div className="flex items-center gap-3 mb-8">
+                <h1 className="text-4xl font-bold text-gray-800 tracking-tight">lambodram</h1>
+            </div>
+            <div className="w-full max-w-sm bg-white p-8 rounded-2xl shadow-xl">
+                <h2 className="text-2xl font-bold text-center text-gray-800 mb-2">{isLoginView ? 'Welcome Back!' : 'Create Account'}</h2>
+                <p className="text-center text-gray-500 mb-6">{isLoginView ? 'Log in to manage your smart dustbins.' : 'Join the eco-friendly movement!'}</p>
+                
+                {error && <p className="bg-red-100 text-red-700 text-sm p-3 rounded-lg mb-4 text-center">{error}</p>}
+                
+                <form onSubmit={handleSubmit} className="space-y-4">
+                    {!isLoginView && (
+                         <div className="relative">
+                            <User className="absolute top-1/2 left-3 -translate-y-1/2 text-gray-400" size={20} />
+                            <input 
+                                type="text" 
+                                placeholder="Full Name"
+                                value={name}
+                                onChange={(e) => setName(e.target.value)}
+                                className="w-full p-3 pl-10 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-green-500"
+                            />
+                        </div>
+                    )}
+                     <div className="relative">
+                        <Mail className="absolute top-1/2 left-3 -translate-y-1/2 text-gray-400" size={20} />
+                        <input 
+                            type="email" 
+                            placeholder={isLoginView ? "Email (test@lambodram.com)" : "Email Address"}
+                            value={email}
+                            onChange={(e) => setEmail(e.target.value)}
+                            className="w-full p-3 pl-10 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-green-500"
+                        />
+                    </div>
+                     <div className="relative">
+                        <Lock className="absolute top-1/2 left-3 -translate-y-1/2 text-gray-400" size={20} />
+                        <input 
+                            type="password" 
+                            placeholder={isLoginView ? "Password (password)" : "Password"}
+                            value={password}
+                            onChange={(e) => setPassword(e.target.value)}
+                            className="w-full p-3 pl-10 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-green-500"
+                        />
+                    </div>
+                    <button type="submit" className="w-full bg-green-600 text-white font-bold py-3 rounded-lg hover:bg-green-700 transition-colors shadow-lg">
+                        {isLoginView ? 'Login' : 'Sign Up'}
+                    </button>
+                </form>
+                
+                <div className="mt-6 text-center">
+                    <button onClick={() => { setIsLoginView(!isLoginView); setError(''); }} className="text-sm text-green-600 hover:underline">
+                        {isLoginView ? "Don't have an account? Sign Up" : "Already have an account? Login"}
+                    </button>
+                </div>
+            </div>
+        </div>
+    );
+};
+
+
+// --- APP CONTAINER --- //
+export default function App() {
+  const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [activeView, setActiveView] = useState('dashboard');
+  const [dustbins, setDustbins] = useState(initialDustbins);
+
+  useEffect(() => {
+    if (isAuthenticated) {
+        const interval = setInterval(() => {
+          setDustbins(prevDustbins =>
+            prevDustbins.map(bin => {
+                if (bin.isFull) return bin;
+                let newWasteLevel = bin.wasteLevel + Math.floor(Math.random() * 3);
+                let isNowFull = newWasteLevel >= 98;
+                if (isNowFull) newWasteLevel = 100;
+                return { ...bin, wasteLevel: newWasteLevel, isFull: isNowFull, battery: Math.max(5, bin.battery - 1) };
+            })
+          );
+        }, 3000);
+        return () => clearInterval(interval);
+    }
+  }, [isAuthenticated]);
+
+
+  if (!isAuthenticated) {
+      return <LoginScreen onLogin={() => setIsAuthenticated(true)} />
+  }
+
+  const renderContent = () => {
+    switch (activeView) {
+      case 'dashboard': return <DashboardScreen dustbins={dustbins} />;
+      case 'map': return <MapScreen dustbins={dustbins} />;
+      case 'rewards': return <RewardsScreen />;
+      case 'shitaala': return <ShitaalaScreen />;
+      default: return <DashboardScreen dustbins={dustbins} />;
+    }
+  };
+
+  const NavItem = ({ viewName, icon: Icon, label }) => (
+    <button onClick={() => setActiveView(viewName)} className={`flex flex-col items-center justify-center w-full pt-2 pb-1 transition-colors duration-200 ${activeView === viewName ? 'text-green-600' : 'text-gray-500 hover:text-green-500'}`}>
+      <Icon size={24} />
+      <span className="text-xs mt-1">{label}</span>
+      {activeView === viewName && <div className="w-1-2 h-1 bg-green-600 rounded-full mt-1"></div>}
+    </button>
+  );
+
+  return (
+    <div className="bg-gray-100 font-sans min-h-screen" >
+      <div className="container mx-auto max-w-lg bg-gray-50 min-h-screen flex flex-col shadow-2xl">
+        <div className="flex flex-col min-h-screen">
+          <Header />
+          <main className="flex-grow overflow-y-auto">{renderContent()}</main>
+          <footer className="sticky bottom-0 bg-white/80 backdrop-blur-md shadow-[0_-2px_10px_rgba(0,0,0,0.05)]">
+            <nav className="flex justify-around items-start">
+              <NavItem viewName="dashboard" icon={Trash2} label="Status" />
+              <NavItem viewName="map" icon={MapPin} label="Map View" />
+              <NavItem viewName="rewards" icon={Award} label="Rewards" />
+              <NavItem viewName="shitaala" icon={Bot} label="Shitaala" />
+            </nav>
+          </footer>
+        </div>
+      </div>
+    </div>
+  );
+}
